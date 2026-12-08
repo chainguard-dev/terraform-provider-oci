@@ -22,5 +22,8 @@ provider "oci" {
 
 ### Optional
 
+- `default_arch` (String) The architecture `oci_artifact` fetches packages for when a resource names none. Defaults to the host's.
 - `default_exec_timeout_seconds` (Number) Default timeout for exec tests
+- `extra_keyring` (List of String) The keys the indexes of those repositories are checked with.
+- `extra_repositories` (List of String) The APK repositories `oci_artifact` looks packages up in.
 - `skip_exec_tests` (Boolean) If true, skip oci_exec_test tests
