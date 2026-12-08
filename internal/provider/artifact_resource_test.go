@@ -58,20 +58,36 @@ func TestAccArtifactResource(t *testing.T) {
 	repo, cleanup := ocitesting.SetupRepository(t, "test")
 	defer cleanup()
 	repostr := repo.String()
-	// first is the ref of the artifact the second step publishes.
+	// The package comes from a signed repository served here, so the test
+	// needs no network.
+	const at = "usr/share/example/app.bin"
+	good := apkOf(t, "swapped-data", [2]string{at, "the file"})
+	goodData := tgz(t, [2]string{at, "the file"})
+	otherData := tgz(t, [2]string{at, "another file"})
+	apkRepo, apkKey := apkRepository(t, map[string][]byte{
+		"example-0.1.0-r0.apk":         apkOf(t, "example", [2]string{at, "the file"}),
+		"swapped-data-0.1.0-r0.apk":    good,
+		"swapped-package-0.1.0-r0.apk": apkOf(t, "swapped-package", [2]string{at, "the file"}),
+	}, map[string][]byte{
+		// The same control section over other data, and a whole other
+		// package under the same name: neither is what the index names.
+		"swapped-data-0.1.0-r0.apk":    append(bytes.Clone(good[:len(good)-len(goodData)]), otherData...),
+		"swapped-package-0.1.0-r0.apk": apkOf(t, "swapped-package", [2]string{at, "another file"}),
+	})
+	// first is the ref of the artifact the first successful step publishes.
 	var first string
-	config := func(path, id string) string {
+	config := func(pkg, path, id string) string {
 		return fmt.Sprintf(`
 provider "oci" {
-  extra_repositories = ["https://packages.wolfi.dev/os"]
-  extra_keyring      = ["https://packages.wolfi.dev/os/wolfi-signing.rsa.pub"]
+  extra_repositories = [%q]
+  extra_keyring      = [%q]
   default_arch       = "x86_64"
 }
 
 resource "oci_artifact" "foo" {
   repo            = %q
-  package_name    = "ca-certificates-bundle"
-  package_version = ">20260101"
+  package_name    = %q
+  package_version = "0.1.0-r0"
   path            = %q
   artifact_type   = "application/vnd.example.bundle.v1"
   media_type      = "application/vnd.example.bundle.v1+pem"
@@ -79,14 +95,17 @@ resource "oci_artifact" "foo" {
     "dev.example.id" = %q
   }
 }
-`, repostr, path, id)
+`, apkRepo, apkKey, repostr, pkg, path, id)
 	}
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
-			{Config: config("etc/ssl/certs/no-such-file", "bundle"), ExpectError: regexp.MustCompile("has no matching regular file")},
+			{Config: config("example", "usr/share/example/no-such-file", "bundle"), ExpectError: regexp.MustCompile(`has\s+no\s+matching\s+regular\s+file`)},
+			// Refused when the repository serves something the signed index does not name.
+			{Config: config("swapped-data", at, "bundle"), ExpectError: regexp.MustCompile(`its\s+data\s+hashes\s+to`)},
+			{Config: config("swapped-package", at, "bundle"), ExpectError: regexp.MustCompile(`its\s+control\s+section\s+hashes\s+to`)},
 			{
-				Config: config("/etc/ssl/certs/ca-certificates.crt", "bundle"),
+				Config: config("example", "/"+at, "bundle"),
 				Check: func(s *terraform.State) error {
 					attrs := s.RootModule().Resources["oci_artifact.foo"].Primary.Attributes
 					first = attrs["ref"]
@@ -104,7 +123,7 @@ resource "oci_artifact" "foo" {
 					}
 					if m.ArtifactType != "application/vnd.example.bundle.v1" || len(m.Layers) != 1 ||
 						string(m.Layers[0].MediaType) != "application/vnd.example.bundle.v1+pem" ||
-						m.Layers[0].Annotations["org.opencontainers.image.title"] != "ca-certificates.crt" ||
+						m.Layers[0].Annotations["org.opencontainers.image.title"] != "app.bin" ||
 						m.Annotations["dev.example.id"] != "bundle" || len(m.Annotations) != 1 ||
 						m.Layers[0].Digest.String() != attrs["file_digest"] {
 						return fmt.Errorf("unexpected manifest: %s", desc.Manifest)
@@ -123,8 +142,8 @@ resource "oci_artifact" "foo" {
 						return err
 					}
 					// The layer is the file itself, not an archive of it.
-					if !bytes.Contains(got[:min(4096, len(got))], []byte("-----BEGIN CERTIFICATE-----")) {
-						return fmt.Errorf("the layer is not the certificate bundle: %d bytes", len(got))
+					if string(got) != "the file" {
+						return fmt.Errorf("the layer is %q, not the file in the package", got)
 					}
 					return nil
 				},
@@ -134,7 +153,7 @@ resource "oci_artifact" "foo" {
 				// known when the change is planned, so the resource is
 				// replaced: an update in place plans the old ref, pushes,
 				// and is then refused for returning a new one.
-				Config: config("/etc/ssl/certs/ca-certificates.crt", "another"),
+				Config: config("example", at, "another"),
 				// The plan itself must say replace. Without this, an update
 				// in place that returned a new ref would pass the check
 				// below if the outputs were also planned as unknown.
@@ -252,65 +271,4 @@ func apkRepository(t *testing.T, packages, swapped map[string][]byte) (string, s
 	}))
 	t.Cleanup(srv.Close)
 	return srv.URL, srv.URL + "/" + keyName
-}
-
-// A package is published only when it is the one the signed index names.
-func TestAccArtifactResourceChecksPackage(t *testing.T) {
-	const at = "usr/share/example/app.bin"
-	good := apkOf(t, "swapped-data", [2]string{at, "the file"})
-	goodData := tgz(t, [2]string{at, "the file"})
-	otherData := tgz(t, [2]string{at, "another file"})
-	apkRepo, apkKey := apkRepository(t, map[string][]byte{
-		"swapped-data-0.1.0-r0.apk":    good,
-		"swapped-package-0.1.0-r0.apk": apkOf(t, "swapped-package", [2]string{at, "the file"}),
-		"untouched-0.1.0-r0.apk":       apkOf(t, "untouched", [2]string{at, "the file"}),
-	}, map[string][]byte{
-		// The same control section over other data, and a whole other
-		// package under the same name.
-		"swapped-data-0.1.0-r0.apk":    append(bytes.Clone(good[:len(good)-len(goodData)]), otherData...),
-		"swapped-package-0.1.0-r0.apk": apkOf(t, "swapped-package", [2]string{at, "another file"}),
-	})
-	repo, cleanup := ocitesting.SetupRepository(t, "test")
-	defer cleanup()
-	config := func(pkg string) string {
-		return fmt.Sprintf(`
-provider "oci" {
-  extra_repositories = [%q]
-  extra_keyring      = [%q]
-  default_arch       = "x86_64"
-}
-
-resource "oci_artifact" "foo" {
-  repo            = %q
-  package_name    = %q
-  package_version = "0.1.0-r0"
-  path            = %q
-  artifact_type   = "application/vnd.example.app.v1"
-  media_type      = "application/vnd.example.app.v1+bin"
-}
-`, apkRepo, apkKey, repo.String(), pkg, at)
-	}
-	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-		Steps: []resource.TestStep{
-			{Config: config("swapped-data"), ExpectError: regexp.MustCompile(`its\s+data\s+hashes\s+to`)},
-			{Config: config("swapped-package"), ExpectError: regexp.MustCompile(`its\s+control\s+section\s+hashes\s+to`)},
-			{
-				Config: config("untouched"),
-				Check: func(s *terraform.State) error {
-					attrs := s.RootModule().Resources["oci_artifact.foo"].Primary.Attributes
-					sum := sha256.Sum256([]byte("the file"))
-					if want := "sha256:" + hex.EncodeToString(sum[:]); attrs["file_digest"] != want {
-						return fmt.Errorf("file_digest is %s, want %s", attrs["file_digest"], want)
-					}
-					ref, err := name.NewDigest(attrs["ref"])
-					if err != nil {
-						return err
-					}
-					_, err = remote.Get(ref)
-					return err
-				},
-			},
-		},
-	})
 }
