@@ -272,3 +272,44 @@ func apkRepository(t *testing.T, packages, swapped map[string][]byte) (string, s
 	t.Cleanup(srv.Close)
 	return srv.URL, srv.URL + "/" + keyName
 }
+
+// The provider's package settings may come from another resource, and so be
+// unknown when the plan is made.
+func TestAccArtifactResourceUnknownProviderConfig(t *testing.T) {
+	repo, cleanup := ocitesting.SetupRepository(t, "test")
+	defer cleanup()
+	const at = "usr/share/example/app.bin"
+	apkRepo, apkKey := apkRepository(t, map[string][]byte{
+		"example-0.1.0-r0.apk": apkOf(t, "example", [2]string{at, "the file"}),
+	}, nil)
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{{
+			Config: fmt.Sprintf(`
+resource "terraform_data" "settings" {
+  input = {
+    repository = %q
+    key        = %q
+    arch       = "x86_64"
+  }
+}
+
+provider "oci" {
+  extra_repositories = [terraform_data.settings.output.repository]
+  extra_keyring      = [terraform_data.settings.output.key]
+  default_arch       = terraform_data.settings.output.arch
+}
+
+resource "oci_artifact" "foo" {
+  repo            = %q
+  package_name    = "example"
+  package_version = "0.1.0-r0"
+  path            = %q
+  artifact_type   = "application/vnd.example.app.v1"
+  media_type      = "application/vnd.example.app.v1+bin"
+}
+`, apkRepo, apkKey, repo.String(), at),
+			Check: resource.TestMatchResourceAttr("oci_artifact.foo", "ref", regexp.MustCompile("^"+regexp.QuoteMeta(repo.String())+"@sha256:")),
+		}},
+	})
+}

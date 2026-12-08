@@ -212,7 +212,10 @@ func fetchPackageFile(ctx context.Context, src apkSource, pkg, version string, m
 		if hdr.Size > maxFileBytes {
 			return "", nil, fmt.Errorf("%s in %s is %d bytes, more than the %d allowed", p, found.Filename(), hdr.Size, maxFileBytes)
 		}
-		if data, err = io.ReadAll(io.LimitReader(tr, hdr.Size)); err != nil {
+		// The size is known and capped, so the file is read into one
+		// buffer of that size and not one that grows.
+		data = make([]byte, hdr.Size)
+		if _, err := io.ReadFull(tr, data); err != nil {
 			return "", nil, fmt.Errorf("reading %s from %s: %w", p, found.Filename(), err)
 		}
 		at = p

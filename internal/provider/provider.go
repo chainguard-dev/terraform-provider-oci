@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 )
 
@@ -33,9 +34,9 @@ type OCIProviderModel struct {
 	DefaultExecTimeoutSeconds *int64 `tfsdk:"default_exec_timeout_seconds"`
 	SkipExecTests             *bool  `tfsdk:"skip_exec_tests"`
 
-	ExtraRepositories []string `tfsdk:"extra_repositories"`
-	ExtraKeyring      []string `tfsdk:"extra_keyring"`
-	DefaultArch       *string  `tfsdk:"default_arch"`
+	ExtraRepositories types.List   `tfsdk:"extra_repositories"`
+	ExtraKeyring      types.List   `tfsdk:"extra_keyring"`
+	DefaultArch       types.String `tfsdk:"default_arch"`
 }
 
 type ProviderOpts struct {
@@ -112,11 +113,15 @@ func (p *OCIProvider) Configure(ctx context.Context, req provider.ConfigureReque
 
 	opts := &ProviderOpts{
 		ropts: ropts,
-		apk:   apkSource{repositories: data.ExtraRepositories, keyring: data.ExtraKeyring},
 	}
-	if data.DefaultArch != nil {
-		opts.apk.arch = *data.DefaultArch
+	// A value that is not known until apply is left empty for the plan.
+	// ElementsAs and ValueString skip null and unknown values alike.
+	resp.Diagnostics.Append(data.ExtraRepositories.ElementsAs(ctx, &opts.apk.repositories, true)...)
+	resp.Diagnostics.Append(data.ExtraKeyring.ElementsAs(ctx, &opts.apk.keyring, true)...)
+	if resp.Diagnostics.HasError() {
+		return
 	}
+	opts.apk.arch = data.DefaultArch.ValueString()
 	if p.defaultExecTimeoutSeconds != 0 {
 		// This is only for testing, so we can inject provider config
 		opts.defaultExecTimeoutSeconds = p.defaultExecTimeoutSeconds
