@@ -62,11 +62,14 @@ func TestAccArtifactResource(t *testing.T) {
 	var first string
 	config := func(path, id string) string {
 		return fmt.Sprintf(`
+provider "oci" {
+  extra_repositories = ["https://packages.wolfi.dev/os"]
+  extra_keyring      = ["https://packages.wolfi.dev/os/wolfi-signing.rsa.pub"]
+  default_arch       = "x86_64"
+}
+
 resource "oci_artifact" "foo" {
   repo            = %q
-  repositories    = ["https://packages.wolfi.dev/os"]
-  keyring         = ["https://packages.wolfi.dev/os/wolfi-signing.rsa.pub"]
-  package_arch    = "x86_64"
   package_name    = "ca-certificates-bundle"
   package_version = ">20260101"
   path            = %q
@@ -271,10 +274,13 @@ func TestAccArtifactResourceChecksPackage(t *testing.T) {
 	defer cleanup()
 	config := func(pkg string) string {
 		return fmt.Sprintf(`
+provider "oci" {
+  extra_repositories = [%q]
+  extra_keyring      = [%q]
+  default_arch       = "x86_64"
+}
+
 resource "oci_artifact" "foo" {
-  repositories    = [%q]
-  keyring         = [%q]
-  package_arch    = "x86_64"
   repo            = %q
   package_name    = %q
   package_version = "0.1.0-r0"

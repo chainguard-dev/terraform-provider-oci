@@ -8,7 +8,6 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/mapplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -34,8 +33,6 @@ type ArtifactResourceModel struct {
 	FileDigest types.String `tfsdk:"file_digest"`
 
 	Repo           types.String `tfsdk:"repo"`
-	Repositories   types.List   `tfsdk:"repositories"`
-	Keyring        types.List   `tfsdk:"keyring"`
 	PackageName    types.String `tfsdk:"package_name"`
 	PackageVersion types.String `tfsdk:"package_version"`
 	PackageArch    types.String `tfsdk:"package_arch"`
@@ -63,14 +60,6 @@ func (r *ArtifactResource) Schema(ctx context.Context, req resource.SchemaReques
 			PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
 		}
 	}
-	list := func(description string) schema.ListAttribute {
-		return schema.ListAttribute{
-			MarkdownDescription: description,
-			Required:            true,
-			ElementType:         basetypes.StringType{},
-			PlanModifiers:       []planmodifier.List{listplanmodifier.RequiresReplace()},
-		}
-	}
 	out := func(description string) schema.StringAttribute {
 		return schema.StringAttribute{
 			MarkdownDescription: description,
@@ -85,11 +74,9 @@ func (r *ArtifactResource) Schema(ctx context.Context, req resource.SchemaReques
 			"Nothing is tagged or signed here: pass `ref` to `oci_tag` and to a signing resource.",
 		Attributes: map[string]schema.Attribute{
 			"repo":            str("The OCI repository the artifact is pushed to.", true),
-			"repositories":    list("The APK repositories the package is looked up in."),
-			"keyring":         list("The keys the repositories' indexes are checked with."),
-			"package_name":    str("The package that holds the file.", true),
+			"package_name":    str("The package that holds the file. It is looked up in the provider's `extra_repositories`.", true),
 			"package_version": str("The package version. A bare version such as `1.2.3-r0` is matched exactly. A version that starts with an APK operator is used as that constraint, so `~1.2.3` takes the newest release of 1.2.3. The newest version is used when it is not set, and then only when the resource is created: a later apply does not look for a newer package. Pin the version, and change it to publish another build.", false),
-			"package_arch":    str("The architecture of the package to fetch. Defaults to the host's.", false),
+			"package_arch":    str("The architecture of the package to fetch. Defaults to the provider's `default_arch`, then to the host's.", false),
 			"path":            str("The file inside the package, such as `usr/share/java/app.jar`. It must be a regular file.", true),
 			"artifact_type":   str("The manifest's `artifactType`.", true),
 			"media_type":      str("The media type of the layer that holds the file.", true),
@@ -127,10 +114,11 @@ func (r *ArtifactResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
-	src := apkSource{arch: data.PackageArch.ValueString()}
+	src := r.popts.apk
+	if arch := data.PackageArch.ValueString(); arch != "" {
+		src.arch = arch
+	}
 	annotations := map[string]string{}
-	resp.Diagnostics.Append(data.Repositories.ElementsAs(ctx, &src.repositories, false)...)
-	resp.Diagnostics.Append(data.Keyring.ElementsAs(ctx, &src.keyring, false)...)
 	if !data.Annotations.IsNull() {
 		resp.Diagnostics.Append(data.Annotations.ElementsAs(ctx, &annotations, false)...)
 	}

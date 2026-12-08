@@ -13,12 +13,15 @@ Publish one file from an APK package as an OCI artifact. The manifest has the gi
 ## Example Usage
 
 ```terraform
+provider "oci" {
+  extra_repositories = ["https://packages.wolfi.dev/os"]
+  extra_keyring      = ["https://packages.wolfi.dev/os/wolfi-signing.rsa.pub"]
+}
+
 # Publish the CA bundle in a package as an artifact of its own.
 resource "oci_artifact" "bundle" {
   repo = "registry.example.com/bundles/ca"
 
-  repositories    = ["https://packages.wolfi.dev/os"]
-  keyring         = ["https://packages.wolfi.dev/os/wolfi-signing.rsa.pub"]
   package_name    = "ca-certificates-bundle"
   package_version = "20241121-r1"
   path            = "etc/ssl/certs/ca-certificates.crt"
@@ -40,17 +43,15 @@ resource "oci_tag" "bundle" {
 ### Required
 
 - `artifact_type` (String) The manifest's `artifactType`.
-- `keyring` (List of String) The keys the repositories' indexes are checked with.
 - `media_type` (String) The media type of the layer that holds the file.
-- `package_name` (String) The package that holds the file.
+- `package_name` (String) The package that holds the file. It is looked up in the provider's `extra_repositories`.
 - `path` (String) The file inside the package, such as `usr/share/java/app.jar`. It must be a regular file.
 - `repo` (String) The OCI repository the artifact is pushed to.
-- `repositories` (List of String) The APK repositories the package is looked up in.
 
 ### Optional
 
 - `annotations` (Map of String) Annotations on the manifest.
-- `package_arch` (String) The architecture of the package to fetch. Defaults to the host's.
+- `package_arch` (String) The architecture of the package to fetch. Defaults to the provider's `default_arch`, then to the host's.
 - `package_version` (String) The package version. A bare version such as `1.2.3-r0` is matched exactly. A version that starts with an APK operator is used as that constraint, so `~1.2.3` takes the newest release of 1.2.3. The newest version is used when it is not set, and then only when the resource is created: a later apply does not look for a newer package. Pin the version, and change it to publish another build.
 
 ### Read-Only

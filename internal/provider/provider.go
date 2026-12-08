@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 )
 
 var _ provider.ProviderWithFunctions = &OCIProvider{}
@@ -31,12 +32,19 @@ type OCIProvider struct {
 type OCIProviderModel struct {
 	DefaultExecTimeoutSeconds *int64 `tfsdk:"default_exec_timeout_seconds"`
 	SkipExecTests             *bool  `tfsdk:"skip_exec_tests"`
+
+	ExtraRepositories []string `tfsdk:"extra_repositories"`
+	ExtraKeyring      []string `tfsdk:"extra_keyring"`
+	DefaultArch       *string  `tfsdk:"default_arch"`
 }
 
 type ProviderOpts struct {
 	ropts                     []remote.Option
 	defaultExecTimeoutSeconds int64
 	skipExecTests             bool
+
+	// apk is where oci_artifact looks its packages up.
+	apk apkSource
 }
 
 func (p *ProviderOpts) withContext(ctx context.Context) []remote.Option {
@@ -57,6 +65,20 @@ func (p *OCIProvider) Schema(ctx context.Context, req provider.SchemaRequest, re
 			},
 			"skip_exec_tests": schema.BoolAttribute{
 				MarkdownDescription: "If true, skip oci_exec_test tests",
+				Optional:            true,
+			},
+			"extra_repositories": schema.ListAttribute{
+				MarkdownDescription: "The APK repositories `oci_artifact` looks packages up in.",
+				Optional:            true,
+				ElementType:         basetypes.StringType{},
+			},
+			"extra_keyring": schema.ListAttribute{
+				MarkdownDescription: "The keys the indexes of those repositories are checked with.",
+				Optional:            true,
+				ElementType:         basetypes.StringType{},
+			},
+			"default_arch": schema.StringAttribute{
+				MarkdownDescription: "The architecture `oci_artifact` fetches packages for when a resource names none. Defaults to the host's.",
 				Optional:            true,
 			},
 		},
@@ -90,6 +112,10 @@ func (p *OCIProvider) Configure(ctx context.Context, req provider.ConfigureReque
 
 	opts := &ProviderOpts{
 		ropts: ropts,
+		apk:   apkSource{repositories: data.ExtraRepositories, keyring: data.ExtraKeyring},
+	}
+	if data.DefaultArch != nil {
+		opts.apk.arch = *data.DefaultArch
 	}
 	if p.defaultExecTimeoutSeconds != 0 {
 		// This is only for testing, so we can inject provider config
