@@ -68,6 +68,9 @@ func TestAccArtifactResource(t *testing.T) {
 		"example-0.1.0-r0.apk":         apkOf(t, "example", [2]string{at, "the file"}),
 		"swapped-data-0.1.0-r0.apk":    good,
 		"swapped-package-0.1.0-r0.apk": apkOf(t, "swapped-package", [2]string{at, "the file"}),
+		// Two releases of one version, for a range to resolve.
+		"ranged-0.1.0-r0.apk": apkOfVersion(t, "ranged", "0.1.0-r0", [2]string{at, "the older file"}),
+		"ranged-0.1.0-r1.apk": apkOfVersion(t, "ranged", "0.1.0-r1", [2]string{at, "the newer file"}),
 	}, map[string][]byte{
 		// The same control section over other data, and a whole other
 		// package under the same name: neither is what the index names.
@@ -76,7 +79,7 @@ func TestAccArtifactResource(t *testing.T) {
 	})
 	// first is the ref of the artifact the first successful step publishes.
 	var first string
-	config := func(pkg, path, id string) string {
+	config := func(pkg, version, path, id string) string {
 		return fmt.Sprintf(`
 provider "oci" {
   extra_repositories = [%q]
@@ -87,7 +90,7 @@ provider "oci" {
 resource "oci_artifact" "foo" {
   repo            = %q
   package_name    = %q
-  package_version = "0.1.0-r0"
+  package_version = %q
   path            = %q
   artifact_type   = "application/vnd.example.bundle.v1"
   media_type      = "application/vnd.example.bundle.v1+pem"
@@ -95,17 +98,17 @@ resource "oci_artifact" "foo" {
     "dev.example.id" = %q
   }
 }
-`, apkRepo, apkKey, repostr, pkg, path, id)
+`, apkRepo, apkKey, repostr, pkg, version, path, id)
 	}
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
-			{Config: config("example", "usr/share/example/no-such-file", "bundle"), ExpectError: regexp.MustCompile(`has\s+no\s+matching\s+regular\s+file`)},
+			{Config: config("example", "0.1.0-r0", "usr/share/example/no-such-file", "bundle"), ExpectError: regexp.MustCompile(`has\s+no\s+matching\s+regular\s+file`)},
 			// Refused when the repository serves something the signed index does not name.
-			{Config: config("swapped-data", at, "bundle"), ExpectError: regexp.MustCompile(`its\s+data\s+hashes\s+to`)},
-			{Config: config("swapped-package", at, "bundle"), ExpectError: regexp.MustCompile(`its\s+control\s+section\s+hashes\s+to`)},
+			{Config: config("swapped-data", "0.1.0-r0", at, "bundle"), ExpectError: regexp.MustCompile(`its\s+data\s+hashes\s+to`)},
+			{Config: config("swapped-package", "0.1.0-r0", at, "bundle"), ExpectError: regexp.MustCompile(`its\s+control\s+section\s+hashes\s+to`)},
 			{
-				Config: config("example", "/"+at, "bundle"),
+				Config: config("example", "0.1.0-r0", "/"+at, "bundle"),
 				Check: func(s *terraform.State) error {
 					attrs := s.RootModule().Resources["oci_artifact.foo"].Primary.Attributes
 					first = attrs["ref"]
@@ -127,6 +130,9 @@ resource "oci_artifact" "foo" {
 						m.Annotations["dev.example.id"] != "bundle" || len(m.Annotations) != 1 ||
 						m.Layers[0].Digest.String() != attrs["file_digest"] {
 						return fmt.Errorf("unexpected manifest: %s", desc.Manifest)
+					}
+					if attrs["package_resolved_version"] != "0.1.0-r0" {
+						return fmt.Errorf("package_resolved_version is %q, not the exact version asked for", attrs["package_resolved_version"])
 					}
 					layer, err := remote.Layer(ref.Context().Digest(m.Layers[0].Digest.String()))
 					if err != nil {
@@ -153,7 +159,7 @@ resource "oci_artifact" "foo" {
 				// known when the change is planned, so the resource is
 				// replaced: an update in place plans the old ref, pushes,
 				// and is then refused for returning a new one.
-				Config: config("example", at, "another"),
+				Config: config("example", "0.1.0-r0", at, "another"),
 				// The plan itself must say replace. Without this, an update
 				// in place that returned a new ref would pass the check
 				// below if the outputs were also planned as unknown.
@@ -176,6 +182,41 @@ resource "oci_artifact" "foo" {
 					}
 					return nil
 				},
+			},
+			{
+				// A range resolves to the newest release in it, and the
+				// state says which one the file came from.
+				Config: config("ranged", "~0.1.0", at, "ranged"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("oci_artifact.foo", "package_resolved_version", "0.1.0-r1"),
+					func(s *terraform.State) error {
+						ref, err := name.NewDigest(s.RootModule().Resources["oci_artifact.foo"].Primary.Attributes["ref"])
+						if err != nil {
+							return err
+						}
+						img, err := remote.Image(ref)
+						if err != nil {
+							return err
+						}
+						layers, err := img.Layers()
+						if err != nil || len(layers) != 1 {
+							return fmt.Errorf("want 1 layer, got %d: %v", len(layers), err)
+						}
+						rc, err := layers[0].Compressed()
+						if err != nil {
+							return err
+						}
+						defer rc.Close()
+						got, err := io.ReadAll(rc)
+						if err != nil {
+							return err
+						}
+						if string(got) != "the newer file" {
+							return fmt.Errorf("the layer is %q, not the file of 0.1.0-r1", got)
+						}
+						return nil
+					},
+				),
 			},
 		},
 	})
@@ -204,14 +245,20 @@ func tgz(t *testing.T, files ...[2]string) []byte {
 	return buf.Bytes()
 }
 
-// apkOf returns an APK package holding files: a control section and a data
-// section, each a gzip stream, the way apk reads them.
+// apkOf returns version 0.1.0-r0 of an APK package holding files: a control
+// section and a data section, each a gzip stream, the way apk reads them.
 func apkOf(t *testing.T, pkg string, files ...[2]string) []byte {
+	t.Helper()
+	return apkOfVersion(t, pkg, "0.1.0-r0", files...)
+}
+
+// apkOfVersion is apkOf for another version.
+func apkOfVersion(t *testing.T, pkg, version string, files ...[2]string) []byte {
 	t.Helper()
 	data := tgz(t, files...)
 	sum := sha256.Sum256(data)
-	info := fmt.Sprintf("pkgname = %s\npkgver = 0.1.0-r0\narch = x86_64\nsize = 1\norigin = %s\npkgdesc = a test package\nurl = https://example.com\nlicense = Apache-2.0\ndatahash = %s\n",
-		pkg, pkg, hex.EncodeToString(sum[:]))
+	info := fmt.Sprintf("pkgname = %s\npkgver = %s\narch = x86_64\nsize = 1\norigin = %s\npkgdesc = a test package\nurl = https://example.com\nlicense = Apache-2.0\ndatahash = %s\n",
+		pkg, version, pkg, hex.EncodeToString(sum[:]))
 	return append(tgz(t, [2]string{".PKGINFO", info}), data...)
 }
 

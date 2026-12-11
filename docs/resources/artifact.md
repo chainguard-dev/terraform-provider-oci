@@ -58,4 +58,5 @@ resource "oci_tag" "bundle" {
 
 - `file_digest` (String) The sha256 digest of the file, which is also the layer's digest.
 - `id` (String) The pushed artifact, as `{repo}@sha256:deadbeef`.
+- `package_resolved_version` (String) The version of the package the file was taken from, such as `1.2.3-r0`: what `package_version` resolved to, or the newest version when it is unset.
 - `ref` (String) The pushed artifact, as `{repo}@sha256:deadbeef`.

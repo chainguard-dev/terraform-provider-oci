@@ -31,6 +31,8 @@ type ArtifactResourceModel struct {
 	Id         types.String `tfsdk:"id"`
 	Ref        types.String `tfsdk:"ref"`
 	FileDigest types.String `tfsdk:"file_digest"`
+	// PackageResolvedVersion is the version package_version resolved to.
+	PackageResolvedVersion types.String `tfsdk:"package_resolved_version"`
 
 	Repo           types.String `tfsdk:"repo"`
 	PackageName    types.String `tfsdk:"package_name"`
@@ -87,9 +89,10 @@ func (r *ArtifactResource) Schema(ctx context.Context, req resource.SchemaReques
 				PlanModifiers:       []planmodifier.Map{mapplanmodifier.RequiresReplace()},
 			},
 
-			"ref":         out("The pushed artifact, as `{repo}@sha256:deadbeef`."),
-			"file_digest": out("The sha256 digest of the file, which is also the layer's digest."),
-			"id":          out("The pushed artifact, as `{repo}@sha256:deadbeef`."),
+			"ref":                      out("The pushed artifact, as `{repo}@sha256:deadbeef`."),
+			"file_digest":              out("The sha256 digest of the file, which is also the layer's digest."),
+			"package_resolved_version": out("The version of the package the file was taken from, such as `1.2.3-r0`: what `package_version` resolved to, or the newest version when it is unset."),
+			"id":                       out("The pushed artifact, as `{repo}@sha256:deadbeef`."),
 		},
 	}
 }
@@ -127,7 +130,7 @@ func (r *ArtifactResource) Create(ctx context.Context, req resource.CreateReques
 	}
 
 	want := strings.TrimPrefix(path.Clean(data.Path.ValueString()), "/")
-	_, file, err := fetchPackageFile(ctx, src, data.PackageName.ValueString(), data.PackageVersion.ValueString(),
+	_, file, resolved, err := fetchPackageFile(ctx, src, data.PackageName.ValueString(), data.PackageVersion.ValueString(),
 		func(p string) bool { return p == want })
 	if err != nil {
 		resp.Diagnostics.AddError("Reading the package", err.Error())
@@ -147,6 +150,7 @@ func (r *ArtifactResource) Create(ctx context.Context, req resource.CreateReques
 	data.Ref = types.StringValue(ref.String())
 	data.Id = types.StringValue(ref.String())
 	data.FileDigest = types.StringValue(art.fileDigest.String())
+	data.PackageResolvedVersion = types.StringValue(resolved)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
