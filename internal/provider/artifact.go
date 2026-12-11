@@ -121,8 +121,9 @@ var apkCache = apk.NewCache(true)
 
 // fetchPackageFile resolves pkg in the repositories of src, checks it
 // against the signed index as an apko build does, and returns the one regular file in it
-// that match accepts, with its path. No match, or more than one, is an error.
-func fetchPackageFile(ctx context.Context, src apkSource, pkg, version string, match func(string) bool) (string, []byte, error) {
+// that match accepts, with its path and the version of the package it was
+// resolved to. No match, or more than one, is an error.
+func fetchPackageFile(ctx context.Context, src apkSource, pkg, version string, match func(string) bool) (string, []byte, string, error) {
 	want := pkg
 	if version != "" {
 		if !strings.ContainsAny(version[:1], "=<>~") {
@@ -144,14 +145,14 @@ func fetchPackageFile(ctx context.Context, src apkSource, pkg, version string, m
 	}
 	bc, err := build.New(ctx, tarfs.New(), opts...)
 	if err != nil {
-		return "", nil, fmt.Errorf("setting up the package lookup: %w", err)
+		return "", nil, "", fmt.Errorf("setting up the package lookup: %w", err)
 	}
 	pkgs, conflicts, err := bc.APK().ResolveWorld(ctx)
 	if err != nil {
-		return "", nil, fmt.Errorf("resolving %s: %w", want, err)
+		return "", nil, "", fmt.Errorf("resolving %s: %w", want, err)
 	}
 	if len(conflicts) > 0 {
-		return "", nil, fmt.Errorf("resolving %s: conflicts: %v", want, conflicts)
+		return "", nil, "", fmt.Errorf("resolving %s: conflicts: %v", want, conflicts)
 	}
 	var found *apk.RepositoryPackage
 	for _, p := range pkgs {
@@ -161,33 +162,33 @@ func fetchPackageFile(ctx context.Context, src apkSource, pkg, version string, m
 		}
 	}
 	if found == nil {
-		return "", nil, fmt.Errorf("%s resolved to no package of that name", want)
+		return "", nil, "", fmt.Errorf("%s resolved to no package of that name", want)
 	}
 	rc, err := bc.APK().FetchPackage(ctx, found)
 	if err != nil {
-		return "", nil, fmt.Errorf("downloading %s: %w", want, err)
+		return "", nil, "", fmt.Errorf("downloading %s: %w", want, err)
 	}
 	defer rc.Close()
 	parts, err := expandapk.Split(rc)
 	if err != nil {
-		return "", nil, fmt.Errorf("reading %s: %w", want, err)
+		return "", nil, "", fmt.Errorf("reading %s: %w", want, err)
 	}
 	// The index is signed and names the package by the hash of its control
 	// section, which in turn names the hash of its data section. Checking
 	// both is what ties the file to the signature: FetchPackage returns the
 	// bytes the repository served, unchecked.
 	if len(parts) < 2 {
-		return "", nil, fmt.Errorf("%s has no control section", found.Filename())
+		return "", nil, "", fmt.Errorf("%s has no control section", found.Filename())
 	}
 	dataHash, err := checkControl(parts[len(parts)-2], found.Checksum)
 	if err != nil {
-		return "", nil, fmt.Errorf("%s: %w", found.Filename(), err)
+		return "", nil, "", fmt.Errorf("%s: %w", found.Filename(), err)
 	}
 	hashed := sha256.New()
 	raw := io.TeeReader(parts[len(parts)-1], hashed)
 	gr, err := gzip.NewReader(raw)
 	if err != nil {
-		return "", nil, fmt.Errorf("reading %s: %w", want, err)
+		return "", nil, "", fmt.Errorf("reading %s: %w", want, err)
 	}
 	defer gr.Close()
 
@@ -200,37 +201,37 @@ func fetchPackageFile(ctx context.Context, src apkSource, pkg, version string, m
 			break
 		}
 		if err != nil {
-			return "", nil, fmt.Errorf("reading %s: %w", want, err)
+			return "", nil, "", fmt.Errorf("reading %s: %w", want, err)
 		}
 		p := strings.TrimPrefix(path.Clean(hdr.Name), "/")
 		if hdr.Typeflag != tar.TypeReg || !match(p) {
 			continue
 		}
 		if at != "" {
-			return "", nil, fmt.Errorf("%s has more than one matching file: %s and %s", found.Filename(), at, p)
+			return "", nil, "", fmt.Errorf("%s has more than one matching file: %s and %s", found.Filename(), at, p)
 		}
 		if hdr.Size > maxFileBytes {
-			return "", nil, fmt.Errorf("%s in %s is %d bytes, more than the %d allowed", p, found.Filename(), hdr.Size, maxFileBytes)
+			return "", nil, "", fmt.Errorf("%s in %s is %d bytes, more than the %d allowed", p, found.Filename(), hdr.Size, maxFileBytes)
 		}
 		// The size is known and capped, so the file is read into one
 		// buffer of that size and not one that grows.
 		data = make([]byte, hdr.Size)
 		if _, err := io.ReadFull(tr, data); err != nil {
-			return "", nil, fmt.Errorf("reading %s from %s: %w", p, found.Filename(), err)
+			return "", nil, "", fmt.Errorf("reading %s from %s: %w", p, found.Filename(), err)
 		}
 		at = p
 	}
 	// Hash what the tar reader left unread, so the sum is of the whole section.
 	if _, err := io.Copy(io.Discard, raw); err != nil {
-		return "", nil, fmt.Errorf("reading %s: %w", want, err)
+		return "", nil, "", fmt.Errorf("reading %s: %w", want, err)
 	}
 	if got := hashed.Sum(nil); !bytes.Equal(got, dataHash) {
-		return "", nil, fmt.Errorf("%s is not the package the signed index names: its data hashes to %x, its control section says %x", found.Filename(), got, dataHash)
+		return "", nil, "", fmt.Errorf("%s is not the package the signed index names: its data hashes to %x, its control section says %x", found.Filename(), got, dataHash)
 	}
 	if at == "" {
-		return "", nil, fmt.Errorf("%s has no matching regular file", found.Filename())
+		return "", nil, "", fmt.Errorf("%s has no matching regular file", found.Filename())
 	}
-	return at, data, nil
+	return at, data, found.Version, nil
 }
 
 // checkControl reads the control section of a package, checks it against the
