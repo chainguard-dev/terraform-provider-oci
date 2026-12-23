@@ -83,6 +83,7 @@ checks:
         - storage.googleapis.com
         - cgr.dev
         - 9236a389bd48b984df91adc1bc924620.r2.cloudflarestorage.com
+        - blobs.chainreg.dev
     cmd: &test [go, test, -v, -cover, ./internal/provider/]
 
   acceptance-1-15:
